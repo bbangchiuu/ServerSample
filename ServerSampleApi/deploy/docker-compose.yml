@@ -84,8 +84,12 @@ services:
       System__ApiKey: ${SYSTEM_API_KEY:?Set SYSTEM_API_KEY in .env}
       Swagger__Enabled: ${SWAGGER_ENABLED:-false}   # không có trong .env thì mặc định false
     ports:
-      # Cổng máy : cổng container. Chỉ API được mở ra ngoài.
-      - "${API_PORT:-8080}:8080"
+      # "địa chỉ:cổng máy:cổng container". Chỉ API được mở ra ngoài.
+      # LUÔN ghi rõ địa chỉ: chỉ ghi "8080:8080" thì Docker mở cổng trên MỌI địa chỉ của máy (kể cả IPv6 công khai),
+      # và quy tắc của Docker ĐI VÒNG QUA firewall ufw, nên ufw không chặn được.
+      #  - 127.0.0.1 (mặc định): chỉ chính máy này gọi được (an toàn nhất; dùng khi có reverse proxy trên cùng máy).
+      #  - 192.168.1.199 (IP mạng nhà của máy): các máy trong mạng nhà gọi được (Unity trên máy Windows, điện thoại).
+      - "${API_BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8080}:8080"
     depends_on:
       migrate:
         condition: service_completed_successfully   # migration phải chạy XONG và THÀNH CÔNG
