@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpLogging;
+using Microsoft.AspNetCore.HttpOverrides;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -53,6 +54,21 @@ builder.Services.AddHttpLoggingInterceptor<SkipHealthCheckHttpLoggingInterceptor
 
 // Health check: /health/live (process còn sống) và /health/ready (PostgreSQL + Redis). Xem Health/HealthCheckSetup.cs.
 builder.Services.AddGameHealthChecks();
+
+// Chạy SAU reverse proxy (Caddy, xem deploy/Caddyfile): API chỉ thấy kết nối từ Caddy, nên IP thật của người chơi
+// và việc người chơi dùng http hay https nằm trong header Caddy thêm vào: X-Forwarded-For, X-Forwarded-Proto.
+// Bật bằng cấu hình ReverseProxy:Enabled = true (docker-compose đặt sẵn). Không bật thì không tin các header này.
+bool behindReverseProxy = builder.Configuration.GetValue<bool>("ReverseProxy:Enabled");
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    // Mặc định ASP.NET Core chỉ tin header từ proxy chạy trên CHÍNH máy này (127.0.0.1). Caddy là container khác,
+    // có IP riêng trong mạng Docker, nên xoá danh sách đó = tin mọi proxy. AN TOÀN chỉ vì container api KHÔNG mở cổng
+    // ra ngoài: mọi request tới được API đều đã đi qua Caddy. Mở thẳng cổng API ra ngoài mà vẫn bật cái này thì
+    // ai cũng tự ghi X-Forwarded-For được, ví dụ để lách giới hạn đăng nhập.
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 
 // Băm mật khẩu (thuật toán PBKDF2), có sẵn trong ASP.NET Core, không cần cài thêm package.
@@ -345,6 +361,13 @@ builder.Services.AddOpenApi(options =>
 });
 
 var app = builder.Build();
+
+// ĐẦU TIÊN, trước mọi middleware khác: thay IP của Caddy bằng IP thật của người chơi (từ X-Forwarded-For).
+// Mọi thứ phía sau dùng IP đã sửa: rate limiter (đếm theo IP), log...
+if (behindReverseProxy)
+{
+    app.UseForwardedHeaders();
+}
 
 // NGOÀI CÙNG pipeline: ghi dòng log tổng kết SAU KHI mọi middleware bên trong đã xong, nên thấy đúng status cuối cùng,
 // kể cả 500/503 do UseExceptionHandler bên dưới tạo ra, 429 của rate limiter, 401 của Authentication.

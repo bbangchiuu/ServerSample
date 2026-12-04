@@ -1,4 +1,4 @@
-# CẢ HỆ THỐNG (API + PostgreSQL + Redis) bằng một lệnh, giống cách chạy trên server thật.
+# CẢ HỆ THỐNG (Caddy + API + PostgreSQL + Redis) bằng một lệnh, giống cách chạy trên server thật.
 # Khác ServerSampleApi/docker-compose.yml (chỉ có PostgreSQL cho lúc dev, chạy API bằng Visual Studio).
 #
 # Cách dùng (trong thư mục deploy):
@@ -9,8 +9,10 @@
 #   5. docker compose down              ← tắt (dữ liệu vẫn còn trong volume)
 #
 # Thứ tự khởi động (depends_on):
-#   postgres (healthy) ──► migrate (chạy xong, thoát với mã 0) ──► api
+#   postgres (healthy) ──► migrate (chạy xong, thoát với mã 0) ──► api (healthy) ──► caddy
 #   redis    (healthy) ───────────────────────────────────────────┘
+#
+# Chỉ CADDY mở cổng ra ngoài. api, postgres, redis chỉ nói chuyện với nhau trong mạng nội bộ của compose.
 
 # Tên "project": tiền tố của container, volume, network. Đặt riêng để không đụng container dev
 # (serversample-postgres, serversample-redis) bạn đang dùng khi chạy API bằng Visual Studio.
@@ -83,13 +85,10 @@ services:
       Jwt__SigningKey: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env}
       System__ApiKey: ${SYSTEM_API_KEY:?Set SYSTEM_API_KEY in .env}
       Swagger__Enabled: ${SWAGGER_ENABLED:-false}   # không có trong .env thì mặc định false
-    ports:
-      # "địa chỉ:cổng máy:cổng container". Chỉ API được mở ra ngoài.
-      # LUÔN ghi rõ địa chỉ: chỉ ghi "8080:8080" thì Docker mở cổng trên MỌI địa chỉ của máy (kể cả IPv6 công khai),
-      # và quy tắc của Docker ĐI VÒNG QUA firewall ufw, nên ufw không chặn được.
-      #  - 127.0.0.1 (mặc định): chỉ chính máy này gọi được (an toàn nhất; dùng khi có reverse proxy trên cùng máy).
-      #  - 192.168.1.199 (IP mạng nhà của máy): các máy trong mạng nhà gọi được (Unity trên máy Windows, điện thoại).
-      - "${API_BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8080}:8080"
+      # Chạy sau Caddy: tin header X-Forwarded-For / X-Forwarded-Proto để biết IP thật của người chơi (Program.cs).
+      ReverseProxy__Enabled: "true"
+    # KHÔNG có "ports": API không mở cổng ra ngoài nữa, chỉ Caddy gọi vào được (http://api:8080 trong mạng nội bộ).
+    # Đây cũng là điều kiện để ReverseProxy__Enabled an toàn: không ai gửi thẳng request (kèm header giả) tới API.
     depends_on:
       migrate:
         condition: service_completed_successfully   # migration phải chạy XONG và THÀNH CÔNG
@@ -98,6 +97,27 @@ services:
     restart: unless-stopped   # server bị crash hoặc máy khởi động lại thì Docker tự chạy lại
     logging: *default-logging
 
+  # Reverse proxy: "cửa chính" duy nhất mở ra ngoài, chuyển mọi request vào api:8080. Cấu hình trong ./Caddyfile.
+  caddy:
+    image: caddy:2
+    ports:
+      # "địa chỉ:cổng máy:cổng container". LUÔN ghi rõ địa chỉ: chỉ ghi "80:80" thì Docker mở cổng trên MỌI địa chỉ
+      # của máy (kể cả IPv6 công khai), và quy tắc của Docker ĐI VÒNG QUA firewall ufw, nên ufw không chặn được.
+      #  - 127.0.0.1 (mặc định): chỉ chính máy này gọi được.
+      #  - 192.168.1.199 (IP mạng nhà của máy): các máy trong mạng nhà gọi được (Unity trên máy Windows, điện thoại).
+      - "${API_BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-80}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro   # ":ro" = chỉ đọc: container không sửa được file cấu hình
+      - caddydata:/data                       # Caddy lưu chứng chỉ ở đây (bước HTTPS): khởi động lại không mất
+      - caddyconfig:/config
+    depends_on:
+      api:
+        condition: service_healthy   # API sẵn sàng rồi mới mở cửa cho người chơi vào
+    restart: unless-stopped
+    logging: *default-logging
+
 volumes:
   pgdata:
   redisdata:
+  caddydata:
+  caddyconfig:

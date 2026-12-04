@@ -1,0 +1,22 @@
+# Caddy: reverse proxy đứng TRƯỚC API, là "cửa chính" duy nhất người chơi gọi vào (xem docker-compose.yml).
+#
+#   Người chơi ──► Caddy (:80) ──► api:8080 (chỉ mở trong mạng nội bộ Docker)
+#
+# Caddy tự thêm header X-Forwarded-For (IP thật của người chơi) và X-Forwarded-Proto (http hay https)
+# khi chuyển request vào API; API đọc chúng nhờ UseForwardedHeaders (ReverseProxy:Enabled trong docker-compose).
+# WebSocket (SignalR /hubs/game) cũng được chuyển tiếp tự động, không cần cấu hình gì thêm.
+
+{
+	# Chưa bật HTTPS ở bước này (5.7a): laptop chỉ có IP nội bộ, không có tên miền công khai nên không xin được
+	# chứng chỉ Let's Encrypt. Bước 5.7b sẽ bật HTTPS bằng chứng chỉ nội bộ của chính Caddy.
+	auto_https off
+}
+
+:80 {
+	# Health check chỉ dành cho bên trong (Docker gọi thẳng api:8080/health/live), không cho người ngoài xem
+	# tình trạng PostgreSQL / Redis của server: trả 404 như thể không có địa chỉ này.
+	@health path /health /health/*
+	respond @health 404
+
+	reverse_proxy api:8080
+}
